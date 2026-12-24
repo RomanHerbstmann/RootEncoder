@@ -93,6 +93,7 @@ public abstract class Camera2Base {
     private MicrophoneManager microphoneManager;
     private AudioEncoder audioEncoder;
     private boolean streaming = false;
+    private volatile VideoFrameTransformer videoFrameTransformer = null;
     private GlInterface glInterface;
     private boolean differentRecordResolution = false;
     protected boolean audioInitialized = false;
@@ -1159,7 +1160,7 @@ public abstract class Camera2Base {
         public void getVideoData(@NonNull ByteBuffer videoBuffer, @NonNull MediaCodec.BufferInfo info) {
             fpsListener.calculateFps();
             if (!differentRecordResolution) recordController.recordVideo(videoBuffer, info);
-            if (streaming) getVideoDataImp(videoBuffer, info);
+            if (streaming) sendVideoWithTransformer(videoBuffer, info);
         }
 
         @Override
@@ -1167,6 +1168,35 @@ public abstract class Camera2Base {
             if (!differentRecordResolution) recordController.setVideoFormat(mediaFormat);
         }
     };
+
+    /**
+     * Setzt einen optionalen {@link VideoFrameTransformer} für den Stream-Pfad. null = aus (Standard).
+     */
+    public void setVideoFrameTransformer(@Nullable VideoFrameTransformer transformer) {
+        this.videoFrameTransformer = transformer;
+    }
+
+    private void sendVideoWithTransformer(@NonNull ByteBuffer videoBuffer, @NonNull MediaCodec.BufferInfo info) {
+        VideoFrameTransformer transformer = videoFrameTransformer;
+        if (transformer == null) {
+            getVideoDataImp(videoBuffer, info);
+            return;
+        }
+        ByteBuffer outBuffer = videoBuffer;
+        MediaCodec.BufferInfo outInfo = info;
+        try {
+            ByteBuffer transformed = transformer.transform(videoBuffer, info);
+            if (transformed != null && transformed != videoBuffer) {
+                MediaCodec.BufferInfo copy = new MediaCodec.BufferInfo();
+                copy.set(0, transformed.remaining(), info.presentationTimeUs, info.flags);
+                outBuffer = transformed;
+                outInfo = copy;
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "VideoFrameTransformer failed, sending original frame", e);
+        }
+        getVideoDataImp(outBuffer, outInfo);
+    }
 
     private final GetVideoData getVideoDataRecord = new GetVideoData() {
         @Override
